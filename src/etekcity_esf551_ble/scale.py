@@ -299,6 +299,9 @@ class GattScale(EtekcitySmartFitnessScale, abc.ABC):
         self._initializing: bool = False
         self._background_tasks: set[asyncio.Task] = set()
         self._consecutive_setup_failures: int = 0
+        # Set when a session fails on missing characteristics, so that the next
+        # connection discovers services again instead of reusing bleak's cache.
+        self._skip_services_cache: bool = False
         self._expected_disconnect_client: BleakClient | None = None
 
     def _spawn_task(self, coro: Any, *, name: str | None = None) -> asyncio.Task:
@@ -436,6 +439,7 @@ class GattScale(EtekcitySmartFitnessScale, abc.ABC):
                     ble_device,
                     self.address,
                     self._unavailable_callback,
+                    use_services_cache=not self._skip_services_cache,
                 )
                 self._logger.debug("Connected to scale: %s", self.address)
             except Exception as ex:
@@ -453,6 +457,7 @@ class GattScale(EtekcitySmartFitnessScale, abc.ABC):
             try:
                 await self._start_scale_session(ble_device)
             except ScaleSessionError as ex:
+                self._skip_services_cache = True
                 await self._teardown_client()
                 self._register_setup_failure(str(ex))
                 return
@@ -464,6 +469,7 @@ class GattScale(EtekcitySmartFitnessScale, abc.ABC):
                 self._register_setup_failure(type(ex).__name__)
                 return
             self._consecutive_setup_failures = 0
+            self._skip_services_cache = False
         finally:
             self._initializing = False
 
