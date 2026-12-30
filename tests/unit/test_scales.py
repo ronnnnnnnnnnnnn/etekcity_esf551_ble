@@ -1022,3 +1022,44 @@ async def test_esf551_logs_every_raw_payload(caplog):
 
     assert _ESF551_LIVE_KG.hex() in caplog.text
     assert _ESF551_FINAL_KG.hex() in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_missing_characteristic_rediscovers_services_on_retry():
+    """Issue #18: bleak can keep an incomplete service collection in its cache,
+    so the retry must not connect with the cached services again."""
+    with patch(
+        "src.etekcity_esf551_ble.scale.establish_connection"
+    ) as mock_establish_connection:
+        incomplete = AsyncMock(is_connected=True)
+        incomplete.services.get_characteristic = Mock(return_value=None)
+        complete = AsyncMock(is_connected=True)
+        complete.services.get_characteristic = Mock(return_value=Mock())
+        complete.read_gatt_char = AsyncMock(return_value=b"R0010V1001")
+        mock_establish_connection.side_effect = [incomplete, complete, complete]
+
+        scale = ESF551Scale(
+            "00:11:22:33:44:55",
+            Mock(),
+            bleak_scanner_backend=Mock(),
+            cooldown_seconds=0,
+        )
+        ble_device = Mock(spec=BLEDevice)
+        ble_device.address = "00:11:22:33:44:55"
+        ble_device.name = "Etekcity Smart Fitness Scale"
+
+        def used_cache() -> bool:
+            return mock_establish_connection.call_args.kwargs["use_services_cache"]
+
+        await scale._advertisement_callback(ble_device, Mock())
+        assert used_cache() is True
+        incomplete.disconnect.assert_awaited_once()
+
+        await scale._advertisement_callback(ble_device, Mock())
+        assert used_cache() is False
+        complete.start_notify.assert_awaited_once()
+
+        # Once a session has started, the cache is used again.
+        scale._unavailable_callback(complete)
+        await scale._advertisement_callback(ble_device, Mock())
+        assert used_cache() is True
